@@ -34,3 +34,4 @@ logs/*
 source/downloads/*
 source/databases/*
 source/logs/*
+.DS_Store
