@@ -2,6 +2,7 @@ import datetime
 import shutil
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, call
 
@@ -102,6 +103,52 @@ class DownloadPolicyTest(unittest.TestCase):
         )
         with self.assertRaises(yt_dlp.utils.DownloadError):
             generic.check_availability("https://example.test/video")
+
+
+class CookieDownloadTest(unittest.TestCase):
+    def test_read_only_cookie_is_copied_for_ytdlp_and_removed_after_close(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cookie_source = root / "cookies.txt"
+            original_cookies = "# Netscape HTTP Cookie File\n"
+            cookie_source.write_text(original_cookies, encoding="utf-8")
+            cookie_source.chmod(0o400)
+            cookie_copies = []
+
+            def ydl_factory(options):
+                cookie_copy = Path(options["cookiefile"])
+                cookie_copies.append(cookie_copy)
+                self.assertNotEqual(cookie_copy, cookie_source)
+                self.assertEqual(cookie_copy.read_text(encoding="utf-8"), original_cookies)
+                video = Path(options["outtmpl"].replace("%(ext)s", "mp4"))
+                video.touch()
+                ydl = yt_dlp.YoutubeDL(options, auto_init=False)
+                ydl.extract_info = Mock(
+                    return_value={"id": "video", "ext": "mp4", "filepath": str(video)}
+                )
+                return ydl
+
+            engine = DownloadEngine(
+                replace(
+                    dependencies(),
+                    ydl_factory=ydl_factory,
+                    path_exists=Path.exists,
+                    make_directory=Path.mkdir,
+                    move=shutil.move,
+                    tmp_path=root / "tmp",
+                    save_path=root / "archive",
+                ),
+                replace(generic_download_policy(), cookie_path=cookie_source),
+            )
+            outcome = engine.download_video(
+                "https://www.twitch.tv/videos/123",
+                lambda _: {"id": "video"},
+            )
+
+            self.assertTrue(outcome.artifacts.video.is_file())
+            self.assertEqual(cookie_source.read_text(encoding="utf-8"), original_cookies)
+            self.assertEqual(len(cookie_copies), 1)
+            self.assertFalse(cookie_copies[0].parent.exists())
 
 
 class ArtifactStorageTest(unittest.TestCase):

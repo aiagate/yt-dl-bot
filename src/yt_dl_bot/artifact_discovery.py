@@ -64,6 +64,18 @@ def _append_path(target: list[Path], value: object) -> None:
         target.append(path)
 
 
+def _existing_artifacts(
+    paths: Iterable[Path],
+    path_exists: Callable[[Path], bool],
+) -> tuple[Path, ...]:
+    # yt-dlp can report an absolute path alongside a relative output template.
+    artifacts: dict[Path, Path] = {}
+    for path in paths:
+        if path_exists(path):
+            artifacts.setdefault(path.resolve(), path)
+    return tuple(artifacts.values())
+
+
 def _classify(
     paths: Iterable[Path],
 ) -> tuple[list[Path], list[Path], list[Path]]:
@@ -139,9 +151,9 @@ def discover_download_artifacts(
         _append_path(metadata, video.with_suffix(".info.json"))
     _append_path(metadata, output_stem.with_suffix(".info.json"))
 
-    existing_videos = tuple(path for path in videos if path_exists(path))
-    existing_metadata = tuple(path for path in metadata if path_exists(path))
-    existing_thumbnails = tuple(path for path in thumbnails if path_exists(path))
+    existing_videos = _existing_artifacts(videos, path_exists)
+    existing_metadata = _existing_artifacts(metadata, path_exists)
+    existing_thumbnails = _existing_artifacts(thumbnails, path_exists)
 
     missing = []
     if not existing_videos:

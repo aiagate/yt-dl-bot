@@ -85,6 +85,42 @@ class ArtifactDiscoveryTest(unittest.TestCase):
 
         self.assertEqual(result.video, Path("/tmp/final.mp4"))
 
+    def test_absolute_and_relative_aliases_are_discovered_only_once(self):
+        output_stem = Path("downloads/cache/request/video")
+        video = output_stem.with_suffix(".mp4")
+        metadata = output_stem.with_suffix(".info.json")
+        thumbnail = output_stem.with_suffix(".webp")
+        second_thumbnail = output_stem.with_suffix(".jpg")
+        existing = {
+            video,
+            video.resolve(),
+            metadata,
+            metadata.resolve(),
+            thumbnail,
+            thumbnail.resolve(),
+            second_thumbnail,
+        }
+
+        result = discover_download_artifacts(
+            info={
+                "filepath": str(video.resolve()),
+                "infojson_filename": str(metadata),
+                "thumbnails": [
+                    {"filepath": str(thumbnail.resolve()), "ext": "webp"},
+                    {"filepath": str(second_thumbnail)},
+                ],
+            },
+            ydl=FakeYoutubeDL(str(video)),
+            output_stem=output_stem,
+            path_exists=existing.__contains__,
+            require_metadata=True,
+            require_thumbnail=True,
+        )
+
+        self.assertEqual(result.video, video.resolve())
+        self.assertEqual(result.metadata, (metadata,))
+        self.assertEqual(result.thumbnails, (thumbnail.resolve(), second_thumbnail))
+
     def test_uses_prepare_filename_when_final_path_is_not_reported(self):
         result = self.discover(
             {

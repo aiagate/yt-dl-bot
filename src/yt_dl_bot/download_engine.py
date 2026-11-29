@@ -3,9 +3,11 @@
 import datetime
 import logging
 import shutil
+import tempfile
 import time
 import uuid
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -164,12 +166,17 @@ class DownloadEngine:
         self.dependencies.make_directory(tmp_path, parents=True, exist_ok=False)
         outpath = tmp_path / f"{title}.%(ext)s"
 
-        with self.dependencies.ydl_factory(
-            self.build_options(
-                str(outpath),
-                cancellation_token=cancellation_token,
-            ),
-        ) as ydl:
+        options = self.build_options(str(outpath), cancellation_token=cancellation_token)
+        with ExitStack() as stack:
+            cookie_file = options.get("cookiefile")
+            if isinstance(cookie_file, str):
+                # yt-dlp saves cookies back to this path when it closes.
+                cookie_dir = stack.enter_context(tempfile.TemporaryDirectory())
+                cookie_copy = Path(cookie_dir) / "cookies.txt"
+                shutil.copyfile(cookie_file, cookie_copy)
+                options["cookiefile"] = str(cookie_copy)
+
+            ydl = stack.enter_context(self.dependencies.ydl_factory(options))
             self._raise_if_cancelled(cancellation_token)
             downloaded_info = ydl.extract_info(url, download=True)
             self._raise_if_cancelled(cancellation_token)
