@@ -8,7 +8,10 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY --from=uv /uv /uvx /bin/
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --no-install-project --no-cache
+
+COPY README.md ./
 COPY ./src/ ./src/
 RUN uv sync --locked --no-dev --no-cache
 
