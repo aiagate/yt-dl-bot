@@ -6,6 +6,7 @@ services:
       LOG_CHANNEL: ${LOG_CHANNEL:?Set LOG_CHANNEL in .env}
       VIDEO_OUTPUT_CHANNEL: ${VIDEO_OUTPUT_CHANNEL:?Set VIDEO_OUTPUT_CHANNEL in .env}
       DOWNLOAD_CHANNEL: ${DOWNLOAD_CHANNEL:?Set DOWNLOAD_CHANNEL in .env}
+      SHORT_LINK_HOSTS: '${SHORT_LINK_HOSTS-[]}'
       SAVE_PATH: ${SAVE_PATH-downloads}
       TMP_PATH: ${TMP_PATH-downloads/cache}
       LOG_PATH: ${LOG_PATH-logs}

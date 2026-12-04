@@ -98,20 +98,30 @@ class DownloadRetryLimitExceeded(DownloadWaitError):
     """A scheduled download exceeded its configured retry budget."""
 
 
+class ScheduledVideoPending(Exception):
+    """yt-dlp identified a video that has not been released yet."""
+
+    def __init__(self, title: object, wait_seconds: float) -> None:
+        super().__init__(f"Video title : {title}\nWaiting for the scheduled video to start.")
+        self.wait_seconds = wait_seconds
+
+
 @dataclass(frozen=True)
 class RetryPolicy:
-    """Bound retry policy for YouTube scheduled-live metadata checks."""
+    """Retry policy with optional limits for YouTube scheduled-live metadata checks."""
 
-    max_attempts: int = 10
-    max_wait_seconds: float = 6 * 60 * 60
+    max_attempts: int | None = None
+    max_wait_seconds: float | None = None
 
     def __post_init__(self) -> None:
-        if self.max_attempts < 1:
+        if self.max_attempts is not None and self.max_attempts < 1:
             raise ValueError("max_attempts must be at least 1")
-        if self.max_wait_seconds < 0:
+        if self.max_wait_seconds is not None and self.max_wait_seconds < 0:
             raise ValueError("max_wait_seconds must not be negative")
 
     def decide(self, error: BaseException) -> RetryDecision:
+        if isinstance(error, ScheduledVideoPending):
+            return RetryDecision(RetryStatus.RETRYABLE, error.wait_seconds)
         wait_seconds = youtube_scheduled_delay(error)
         if wait_seconds is None:
             return RetryDecision(RetryStatus.PERMANENT_FAILURE)

@@ -37,7 +37,6 @@ class SystemCog(commands.Cog):
 
     # discord.py's Group.command typing loses the callback parameters for nested commands.
     @botsystem.command(name="close")  # type: ignore[arg-type]
-    @commands.is_owner()
     async def botsystem_close(self, ctx: commands.Context["DownloadBot"]) -> None:
         channel = cast(TextChannel, self.bot.get_channel(self.settings.LOG_CHANNEL))
         await channel.send("Bot System Will Be Shutdown...")
@@ -50,7 +49,6 @@ class SystemCog(commands.Cog):
             await ctx.send("Error: missing option")
 
     @cogs.group(name="reload")  # type: ignore[arg-type]
-    @commands.is_owner()
     async def cogs_reload(
         self,
         ctx: commands.Context["DownloadBot"],
@@ -77,7 +75,6 @@ class SystemCog(commands.Cog):
         await ctx.send("Error: " + str(error))
 
     @cogs.group(name="load")  # type: ignore[arg-type]
-    @commands.is_owner()
     async def cogs_load(
         self,
         ctx: commands.Context["DownloadBot"],
@@ -104,7 +101,6 @@ class SystemCog(commands.Cog):
         await ctx.send("Error: " + str(error))
 
     @cogs.group(name="unload")  # type: ignore[arg-type]
-    @commands.is_owner()
     async def cogs_unload(
         self,
         ctx: commands.Context["DownloadBot"],

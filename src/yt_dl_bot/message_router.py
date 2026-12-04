@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from enum import Enum
 
-from .url_validation import identify_service
+from .url_validation import identify_service, parse_short_link
 
 
 class MessageAction(Enum):
@@ -11,6 +11,7 @@ class MessageAction(Enum):
     COMMAND = "command"
     YOUTUBE_DOWNLOAD = "youtube download"
     TWITCH_DOWNLOAD = "twitch download"
+    SHORT_LINK = "short link"
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,7 @@ class MessageRoute:
 class MessageRouter:
     command_prefix: str | tuple[str, ...]
     download_channel: int
+    short_link_hosts: tuple[str, ...] = ()
 
     def route(
         self,
@@ -42,11 +44,15 @@ class MessageRouter:
         if any(prefix and content.startswith(prefix) for prefix in prefixes):
             return MessageRoute(MessageAction.COMMAND)
 
+        if channel_id != self.download_channel:
+            return MessageRoute(MessageAction.IGNORE)
+
         url = content.strip()
         service = identify_service(url)
         if service == "youtube":
-            if channel_id == self.download_channel:
-                return MessageRoute(MessageAction.YOUTUBE_DOWNLOAD, url)
-        if service == "twitch" and channel_id == self.download_channel:
+            return MessageRoute(MessageAction.YOUTUBE_DOWNLOAD, url)
+        if service == "twitch":
             return MessageRoute(MessageAction.TWITCH_DOWNLOAD, url)
+        if parse_short_link(url, self.short_link_hosts) is not None:
+            return MessageRoute(MessageAction.SHORT_LINK, url)
         return MessageRoute(MessageAction.IGNORE)

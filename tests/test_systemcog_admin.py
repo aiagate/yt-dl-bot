@@ -3,8 +3,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call, patch
 
-from discord.ext import commands
-
 from yt_dl_bot.application_results import DownloadResult
 from yt_dl_bot.cogs.systemcog import SystemCog
 from yt_dl_bot.discord_notification_delivery import DiscordNotificationDelivery
@@ -15,30 +13,12 @@ INITIAL_EXTENSIONS = (
 )
 
 
-class OwnerChecksTest(unittest.IsolatedAsyncioTestCase):
-    async def test_admin_commands_require_bot_owner(self):
-        admin_commands = (
-            SystemCog.botsystem_close,
-            SystemCog.cogs_load,
-            SystemCog.cogs_reload,
-            SystemCog.cogs_unload,
-        )
-
-        for command in admin_commands:
-            with self.subTest(command=command.qualified_name):
-                bot = Mock()
-                bot.is_owner = AsyncMock(return_value=False)
-                ctx = Mock(bot=bot, author=Mock())
-
-                self.assertTrue(command.checks)
-                with self.assertRaises(commands.NotOwner):
-                    await command.checks[0](ctx)
-                bot.is_owner.assert_awaited_once_with(ctx.author)
-
-    async def test_admin_commands_allow_bot_owner(self):
+class CommandAccessTest(unittest.IsolatedAsyncioTestCase):
+    async def test_admin_commands_are_available_to_nonowners(self):
         bot = Mock()
-        bot.is_owner = AsyncMock(return_value=True)
-        ctx = Mock(bot=bot, author=Mock())
+        bot.can_run = AsyncMock(return_value=True)
+        bot.is_owner = AsyncMock(return_value=False)
+        ctx = Mock(bot=bot, author=Mock(), cog=None)
 
         for command in (
             SystemCog.botsystem_close,
@@ -47,7 +27,8 @@ class OwnerChecksTest(unittest.IsolatedAsyncioTestCase):
             SystemCog.cogs_unload,
         ):
             with self.subTest(command=command.qualified_name):
-                self.assertTrue(await command.checks[0](ctx))
+                self.assertTrue(await command.can_run(ctx))
+        bot.is_owner.assert_not_awaited()
 
 
 class ExtensionCommandsTest(unittest.IsolatedAsyncioTestCase):

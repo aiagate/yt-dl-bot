@@ -54,7 +54,7 @@ class ComposeConfigurationTest(unittest.TestCase):
             with self.subTest(setting=name):
                 actual = interpolation_default(compose_environment()[name])
                 expected = field.get_default(call_default_factory=True)
-                if name == "INITIAL_EXTENSIONS":
+                if name in {"INITIAL_EXTENSIONS", "SHORT_LINK_HOSTS"}:
                     self.assertEqual(tuple(json.loads(actual)), expected)
                 else:
                     self.assertEqual(Path(actual), expected)

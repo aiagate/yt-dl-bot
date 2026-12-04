@@ -85,6 +85,44 @@ class ArtifactDiscoveryTest(unittest.TestCase):
 
         self.assertEqual(result.video, Path("/tmp/final.mp4"))
 
+    def test_accepts_final_filepath_outside_the_extension_allowlist(self):
+        final_path = "/tmp/output.ogv"
+        for info in (
+            {"filepath": final_path},
+            {"requested_downloads": [{"filepath": final_path}]},
+        ):
+            with self.subTest(info=info):
+                result = self.discover(
+                    info | {"thumbnails": [{"filepath": "/tmp/output.jpg"}]},
+                    {final_path, "/tmp/output.mp4", "/tmp/output.info.json", "/tmp/output.jpg"},
+                )
+
+                self.assertEqual(result.video, Path(final_path))
+                self.assertEqual(result.metadata, (Path("/tmp/output.info.json"),))
+                self.assertEqual(result.thumbnails, (Path("/tmp/output.jpg"),))
+
+    def test_does_not_accept_sidecars_or_partial_files_as_final_video(self):
+        for path in ("/tmp/output.webp", "/tmp/output.ogv.part", "/tmp/output.ogv.part-Frag1"):
+            with self.subTest(path=path), self.assertRaises(ArtifactDiscoveryError) as raised:
+                self.discover(
+                    {"filepath": path},
+                    {path},
+                    require_metadata=False,
+                    require_thumbnail=False,
+                )
+            self.assertEqual(raised.exception.missing, ("video",))
+
+    def test_does_not_treat_an_unidentified_move_destination_as_video(self):
+        with self.assertRaises(ArtifactDiscoveryError) as raised:
+            self.discover(
+                {"__files_to_move": {"/tmp/work/output.vtt": "/tmp/output.vtt"}},
+                {"/tmp/output.vtt"},
+                require_metadata=False,
+                require_thumbnail=False,
+            )
+
+        self.assertEqual(raised.exception.missing, ("video",))
+
     def test_absolute_and_relative_aliases_are_discovered_only_once(self):
         output_stem = Path("downloads/cache/request/video")
         video = output_stem.with_suffix(".mp4")
@@ -137,7 +175,7 @@ class ArtifactDiscoveryTest(unittest.TestCase):
 
         self.assertEqual(result.video, Path("/tmp/prepared.webm"))
 
-    def test_youtube_policy_reports_missing_required_sidecars(self):
+    def test_reports_missing_sidecars_when_explicitly_required(self):
         with self.assertRaises(ArtifactDiscoveryError) as raised:
             self.discover(
                 {"filepath": "/tmp/output.mp4"},

@@ -2,12 +2,13 @@
 
 import datetime
 import logging
+import math
 import shutil
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Mapping
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -22,11 +23,14 @@ from .download_primitives import (
     PermanentDownloadError,
     RetryPolicy,
     RetryStatus,
+    ScheduledVideoPending,
+    YouTubeDL,
 )
 from .external_error_adapter import youtube_scheduled_notice
 
 DownloadInfo = dict[str, object]
 InfoLoader = Callable[[str], DownloadInfo]
+SCHEDULED_POLL_SECONDS = 15
 
 
 class Cancellation(Protocol):
@@ -74,8 +78,8 @@ def youtube_download_policy(retry_policy: RetryPolicy | None = None) -> Download
     return DownloadPolicy(
         retry_policy=retry_policy or RetryPolicy(),
         scheduled_notice=True,
-        require_metadata=True,
-        require_thumbnail=True,
+        require_metadata=False,
+        require_thumbnail=False,
         live_from_start=True,
         use_cookie_file=False,
     )
@@ -132,13 +136,64 @@ class DownloadEngine:
         self.artifact_store = artifact_store or ArtifactStore.from_dependencies(dependencies)
 
     def get_info(self, url: str) -> DownloadInfo:
-        with self.dependencies.ydl_factory() as ydl:
-            return ydl.extract_info(url, download=False)
+        try:
+            with self._open_ydl(self._cookie_options() or None) as ydl:
+                info = ydl.extract_info(url, download=False)
+        except yt_dlp.utils.DownloadError:
+            if self.policy.scheduled_notice:
+                schedule_info = self._probe_youtube_schedule(url)
+                if schedule_info is not None:
+                    self._raise_if_upcoming(schedule_info, url)
+            raise
+
+        if self.policy.scheduled_notice:
+            self._raise_if_upcoming(info, url)
+        return info
+
+    def _cookie_options(self) -> dict[str, object]:
+        if self.policy.use_cookie_file and self.dependencies.path_exists(self.policy.cookie_path):
+            return {"cookiefile": str(self.policy.cookie_path)}
+        return {}
+
+    @contextmanager
+    def _open_ydl(self, options: dict[str, object] | None) -> Iterator[YouTubeDL]:
+        with ExitStack() as stack:
+            cookie_file = options.get("cookiefile") if options is not None else None
+            if options is not None and isinstance(cookie_file, str):
+                # yt-dlp writes cookies back to its cookie file on close.
+                cookie_dir = stack.enter_context(tempfile.TemporaryDirectory())
+                cookie_copy = Path(cookie_dir) / "cookies.txt"
+                shutil.copyfile(cookie_file, cookie_copy)
+                options = {**options, "cookiefile": str(cookie_copy)}
+            ydl = stack.enter_context(self.dependencies.ydl_factory(options))
+            yield ydl
+
+    def _probe_youtube_schedule(self, url: str) -> DownloadInfo | None:
+        # A future video can expose its schedule before there are any formats.
+        # Keep the original extraction error if this metadata-only probe fails.
+        try:
+            with self.dependencies.ydl_factory({"ignore_no_formats_error": True}) as ydl:
+                return ydl.extract_info(url, download=False)
+        except yt_dlp.utils.DownloadError:
+            return None
+
+    def _raise_if_upcoming(self, info: DownloadInfo, url: str) -> None:
+        if info.get("live_status") != "is_upcoming":
+            return
+        wait_seconds = float(SCHEDULED_POLL_SECONDS)
+        release_timestamp = info.get("release_timestamp")
+        if isinstance(release_timestamp, (int, float)) and math.isfinite(release_timestamp):
+            wait_seconds = max(
+                wait_seconds, release_timestamp - self.dependencies.now().timestamp()
+            )
+        raise ScheduledVideoPending(info.get("title") or url, wait_seconds)
 
     def check_availability(self, url: str, info_loader: InfoLoader | None = None) -> str:
         info_loader = info_loader or self.get_info
         try:
             info = info_loader(url)
+        except ScheduledVideoPending as pending:
+            return str(pending)
         except yt_dlp.utils.DownloadError as error:
             if self.policy.scheduled_notice:
                 notice = youtube_scheduled_notice(error)
@@ -167,16 +222,7 @@ class DownloadEngine:
         outpath = tmp_path / f"{title}.%(ext)s"
 
         options = self.build_options(str(outpath), cancellation_token=cancellation_token)
-        with ExitStack() as stack:
-            cookie_file = options.get("cookiefile")
-            if isinstance(cookie_file, str):
-                # yt-dlp saves cookies back to this path when it closes.
-                cookie_dir = stack.enter_context(tempfile.TemporaryDirectory())
-                cookie_copy = Path(cookie_dir) / "cookies.txt"
-                shutil.copyfile(cookie_file, cookie_copy)
-                options["cookiefile"] = str(cookie_copy)
-
-            ydl = stack.enter_context(self.dependencies.ydl_factory(options))
+        with self._open_ydl(options) as ydl:
             self._raise_if_cancelled(cancellation_token)
             downloaded_info = ydl.extract_info(url, download=True)
             self._raise_if_cancelled(cancellation_token)
@@ -228,6 +274,8 @@ class DownloadEngine:
             self._raise_if_cancelled(cancellation_token)
             return info_loader(url)
 
+        max_attempts = retry_policy.max_attempts
+        max_wait_seconds = retry_policy.max_wait_seconds
         attempts = 0
         waited_seconds = 0.0
         while True:
@@ -236,6 +284,7 @@ class DownloadEngine:
             try:
                 return info_loader(url)
             except (
+                ScheduledVideoPending,
                 yt_dlp.utils.DownloadError,
                 yt_dlp.utils.ExtractorError,
                 KeyError,
@@ -250,9 +299,9 @@ class DownloadEngine:
                     ) from error
 
                 wait_seconds = decision.wait_seconds
-                if (
-                    attempts >= retry_policy.max_attempts
-                    or waited_seconds + wait_seconds > retry_policy.max_wait_seconds
+                if (max_attempts is not None and attempts >= max_attempts) or (
+                    max_wait_seconds is not None
+                    and waited_seconds + wait_seconds > max_wait_seconds
                 ):
                     raise DownloadRetryLimitExceeded(
                         "Download retry limit exceeded",
@@ -288,8 +337,6 @@ class DownloadEngine:
             "embed_metadata": True,
             "writethumbnail": True,
             "embedthumbnail": True,
-            "socket_timeout": 300,
-            "fragment_retries": 300,
             "postprocessor_args": {
                 "videoconvertor": ["-c:v", "copy"],
             },
@@ -310,8 +357,7 @@ class DownloadEngine:
         }
         if self.policy.live_from_start:
             options["live_from_start"] = True
-        if self.policy.use_cookie_file and self.dependencies.path_exists(self.policy.cookie_path):
-            options["cookiefile"] = str(self.policy.cookie_path)
+        options.update(self._cookie_options())
         if cancellation_token is not None:
             options["progress_hooks"] = [
                 lambda _: cancellation_token.raise_if_cancelled(),

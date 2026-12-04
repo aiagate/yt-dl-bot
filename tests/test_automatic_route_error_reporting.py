@@ -13,7 +13,9 @@ class AutomaticRouteErrorReportingTest(unittest.IsolatedAsyncioTestCase):
     def make_route(self, service_name, error=None):
         bot = Mock()
         bot.command_prefix = "!"
-        bot.settings = SimpleNamespace(DOWNLOAD_CHANNEL=10, LOG_CHANNEL=30, VIDEO_OUTPUT_CHANNEL=40)
+        bot.settings = SimpleNamespace(
+            DOWNLOAD_CHANNEL=10, LOG_CHANNEL=30, VIDEO_OUTPUT_CHANNEL=40, SHORT_LINK_HOSTS=()
+        )
         bot.services = SimpleNamespace(youtube_download=Mock(), twitch_download=Mock())
         service = getattr(bot.services, service_name)
         service.check.side_effect = error

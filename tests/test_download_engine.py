@@ -38,14 +38,14 @@ def dependencies(existing=()):
 
 
 class DownloadPolicyTest(unittest.TestCase):
-    def test_youtube_policy_declares_retry_and_required_outputs(self):
+    def test_youtube_policy_declares_retry_and_optional_sidecars(self):
         retry = RetryPolicy(max_attempts=3, max_wait_seconds=60)
         policy = youtube_download_policy(retry)
 
         self.assertIs(policy.retry_policy, retry)
         self.assertTrue(policy.scheduled_notice)
-        self.assertTrue(policy.require_metadata)
-        self.assertTrue(policy.require_thumbnail)
+        self.assertFalse(policy.require_metadata)
+        self.assertFalse(policy.require_thumbnail)
         self.assertTrue(policy.live_from_start)
         self.assertFalse(policy.use_cookie_file)
 
@@ -104,9 +104,20 @@ class DownloadPolicyTest(unittest.TestCase):
         with self.assertRaises(yt_dlp.utils.DownloadError):
             generic.check_availability("https://example.test/video")
 
+    def test_shortly_notice_allows_scheduled_download(self):
+        youtube = YouTubeDownloader(dependencies())
+        youtube.get_info = Mock(
+            side_effect=yt_dlp.utils.DownloadError("This live event will begin shortly.")
+        )
+
+        self.assertIn(
+            "Waiting for the scheduled video to start.",
+            youtube.check_availability("https://youtu.be/video"),
+        )
+
 
 class CookieDownloadTest(unittest.TestCase):
-    def test_read_only_cookie_is_copied_for_ytdlp_and_removed_after_close(self):
+    def test_read_only_cookie_is_copied_for_checks_and_download_and_cleaned_up(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             cookie_source = root / "cookies.txt"
@@ -114,18 +125,25 @@ class CookieDownloadTest(unittest.TestCase):
             cookie_source.write_text(original_cookies, encoding="utf-8")
             cookie_source.chmod(0o400)
             cookie_copies = []
+            extract_calls = []
 
             def ydl_factory(options):
                 cookie_copy = Path(options["cookiefile"])
                 cookie_copies.append(cookie_copy)
                 self.assertNotEqual(cookie_copy, cookie_source)
                 self.assertEqual(cookie_copy.read_text(encoding="utf-8"), original_cookies)
-                video = Path(options["outtmpl"].replace("%(ext)s", "mp4"))
-                video.touch()
                 ydl = yt_dlp.YoutubeDL(options, auto_init=False)
-                ydl.extract_info = Mock(
-                    return_value={"id": "video", "ext": "mp4", "filepath": str(video)}
-                )
+
+                def extract_info(url, *, download):
+                    extract_calls.append((url, download))
+                    info = {"id": "video", "title": "Example video", "ext": "mp4"}
+                    if download:
+                        video = Path(ydl.prepare_filename(info))
+                        video.touch()
+                        info["filepath"] = str(video)
+                    return info
+
+                ydl.extract_info = extract_info
                 return ydl
 
             engine = DownloadEngine(
@@ -140,15 +158,15 @@ class CookieDownloadTest(unittest.TestCase):
                 ),
                 replace(generic_download_policy(), cookie_path=cookie_source),
             )
-            outcome = engine.download_video(
-                "https://www.twitch.tv/videos/123",
-                lambda _: {"id": "video"},
-            )
+            url = "https://www.twitch.tv/videos/123"
+            self.assertIn("Example video", engine.check_availability(url))
+            outcome = engine.download_video(url)
 
             self.assertTrue(outcome.artifacts.video.is_file())
             self.assertEqual(cookie_source.read_text(encoding="utf-8"), original_cookies)
-            self.assertEqual(len(cookie_copies), 1)
-            self.assertFalse(cookie_copies[0].parent.exists())
+            self.assertEqual(extract_calls, [(url, False), (url, False), (url, True)])
+            self.assertEqual(len(set(cookie_copies)), 3)
+            self.assertTrue(all(not copy.parent.exists() for copy in cookie_copies))
 
 
 class ArtifactStorageTest(unittest.TestCase):

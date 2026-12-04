@@ -29,6 +29,7 @@ class ExternalError:
 _YOUTUBE_SCHEDULED = re.compile(
     r"(?:This live event will begin|Premieres?)"
     r"(?:\s+in)?\s+"
+    r"(?:(?:about|approximately)\s+)?"
     r"(?P<wait>"
     r"(?:a\s+)?(?:few|shortly)"
     r"|(?:\d+)\s+(?:days?|hours?|minutes?|seconds?)"
@@ -112,7 +113,7 @@ def youtube_scheduled_notice(error: BaseException) -> str | None:
     if "Premieres" in detail:
         wait = detail.replace("Premieres ", "")
         return f"{detail}. Will be downloaded in {wait}"
-    return None
+    return f"{detail}\nWaiting for the scheduled video to start."
 
 
 def youtube_scheduled_delay(error: BaseException) -> float | None:

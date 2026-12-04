@@ -77,17 +77,27 @@ def _existing_artifacts(
 
 
 def _classify(
-    paths: Iterable[Path],
+    final_paths: list[Path],
+    inferred_paths: list[Path],
+    sidecars: list[Path],
 ) -> tuple[list[Path], list[Path], list[Path]]:
     videos: list[Path] = []
     metadata: list[Path] = []
     thumbnails: list[Path] = []
-    for path in paths:
-        if path.name.endswith(".info.json"):
+    sidecar_paths = {path.resolve() for path in sidecars}
+    for path in final_paths + inferred_paths + sidecars:
+        name = path.name.lower()
+        suffix = path.suffix.lower()
+        if name.endswith(".info.json"):
             _append_path(metadata, path)
-        elif path.suffix.lower() in THUMBNAIL_EXTENSIONS:
+        elif suffix in THUMBNAIL_EXTENSIONS:
             _append_path(thumbnails, path)
-        elif path.suffix.lower() in VIDEO_EXTENSIONS:
+        elif (
+            (path in final_paths or suffix in VIDEO_EXTENSIONS)
+            and path.resolve() not in sidecar_paths
+            and not name.endswith((".part", ".ytdl", ".tmp"))
+            and ".part-frag" not in name
+        ):
             _append_path(videos, path)
     return videos, metadata, thumbnails
 
@@ -103,30 +113,32 @@ def discover_download_artifacts(
 ) -> DownloadedArtifacts:
     """Resolve final artifacts from yt-dlp's returned path information."""
     output_stem = Path(output_stem)
-    primary: list[Path] = []
-    secondary: list[Path] = []
+    final_paths: list[Path] = []
+    inferred_paths: list[Path] = []
     sidecars: list[Path] = []
 
-    _append_path(primary, info.get("filepath"))
+    # yt-dlp sets filepath after postprocessing. The file move map and
+    # pre-download names can also refer to sidecars or intermediate files.
+    _append_path(final_paths, info.get("filepath"))
 
     files_to_move = info.get("__files_to_move") or {}
     if isinstance(files_to_move, dict):
         for destination in files_to_move.values():
-            _append_path(primary, destination)
+            _append_path(inferred_paths, destination)
 
-    _append_path(primary, ydl.prepare_filename(info))
+    _append_path(inferred_paths, ydl.prepare_filename(info))
 
     requested_downloads = info.get("requested_downloads")
     if isinstance(requested_downloads, (list, tuple)):
         for requested in requested_downloads:
             if isinstance(requested, dict):
-                _append_path(secondary, requested.get("filepath"))
-                _append_path(secondary, requested.get("_filename"))
+                _append_path(final_paths, requested.get("filepath"))
+                _append_path(inferred_paths, requested.get("_filename"))
 
-    _append_path(secondary, info.get("_filename"))
+    _append_path(inferred_paths, info.get("_filename"))
     if isinstance(files_to_move, dict):
         for source in files_to_move:
-            _append_path(secondary, source)
+            _append_path(inferred_paths, source)
 
     _append_path(sidecars, info.get("infojson_filename"))
     _append_path(sidecars, info.get("thumbnail_filename"))
@@ -144,8 +156,7 @@ def discover_download_artifacts(
                     output_stem.with_suffix("." + extension.lstrip(".")),
                 )
 
-    all_candidates = primary + secondary + sidecars
-    videos, metadata, thumbnails = _classify(all_candidates)
+    videos, metadata, thumbnails = _classify(final_paths, inferred_paths, sidecars)
 
     for video in videos:
         _append_path(metadata, video.with_suffix(".info.json"))

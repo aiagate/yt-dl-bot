@@ -1,6 +1,6 @@
 """Pure URL validation for user-supplied video links."""
 
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 YOUTUBE_HOSTS = frozenset(
     {
@@ -26,8 +26,8 @@ SERVICE_HOSTS = {
 }
 
 
-def identify_service(value: str) -> str | None:
-    """Return the supported video service for a safe HTTP(S) URL."""
+def split_http_url(value: str) -> SplitResult | None:
+    """Parse HTTP(S) URLs without embedded credentials or explicit ports."""
     try:
         parsed = urlsplit(value.strip())
         port = parsed.port
@@ -43,10 +43,29 @@ def identify_service(value: str) -> str | None:
     ):
         return None
 
-    hostname = parsed.hostname.lower().rstrip(".")
+    return parsed
+
+
+def identify_service(value: str) -> str | None:
+    """Return the supported video service for an HTTP(S) URL."""
+    parsed = split_http_url(value)
+    if parsed is None or parsed.hostname is None:
+        return None
+
+    hostname = parsed.hostname.rstrip(".")
     for service, hosts in SERVICE_HOSTS.items():
         if hostname in hosts:
             return service
+    return None
+
+
+def parse_short_link(value: str, allowed_hosts: tuple[str, ...]) -> SplitResult | None:
+    if not allowed_hosts or any(character.isspace() for character in value):
+        return None
+    parsed = split_http_url(value)
+    if parsed is not None and parsed.hostname is not None:
+        if parsed.hostname.rstrip(".") in allowed_hosts:
+            return parsed
     return None
 
 

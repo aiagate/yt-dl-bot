@@ -1,9 +1,10 @@
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, call
 
 import yt_dlp
-from download_adapter_test_support import DownloadAdapterTestCase
+from download_adapter_test_support import DownloadAdapterTestCase, FakeYoutubeDL
 
 from yt_dl_bot.artifact_discovery import DownloadedArtifacts
 from yt_dl_bot.download_engine import DownloadOutcome
@@ -95,6 +96,17 @@ class YouTubeDownloaderBoundaryTest(DownloadAdapterTestCase, unittest.TestCase):
             result.source_url,
             "https://www.youtube.com/watch?v=video-id",
         )
+
+    def test_download_succeeds_with_only_a_video_file(self):
+        video = Path(self.download_info["filepath"])
+        self.existing_paths.intersection_update({video})
+
+        result = self.downloader.download_video("https://youtu.be/video")
+
+        self.assertEqual(
+            result.artifacts, DownloadedArtifacts(Path("/archive") / video.name, (), ())
+        )
+        self.move.assert_called_once_with(video, Path("/archive"))
 
     def test_download_result_falls_back_when_metadata_is_missing_or_empty(self):
         requested_url = "https://youtu.be/requested-video"
@@ -198,6 +210,50 @@ class YouTubeDownloaderBoundaryTest(DownloadAdapterTestCase, unittest.TestCase):
         self.sleep.assert_called_once_with(30.0)
         self.assertEqual(self.downloader.get_info.call_count, 2)
 
+    def test_scheduled_metadata_is_used_when_strict_extraction_fails(self):
+        url = "https://youtu.be/video"
+        release_timestamp = self.dependencies.now().timestamp() + 28_800
+        scheduled = FakeYoutubeDL(
+            {
+                "title": "Scheduled premiere",
+                "live_status": "is_upcoming",
+                "release_timestamp": release_timestamp,
+            }
+        )
+        unknown_time = FakeYoutubeDL({"title": "Scheduled premiere", "live_status": "is_upcoming"})
+        unavailable = FakeYoutubeDL({})
+        unavailable.extract_info = Mock(side_effect=yt_dlp.utils.DownloadError("No video formats"))
+        ready = FakeYoutubeDL(self.download_info)
+        factory = Mock(
+            side_effect=[
+                unavailable,
+                scheduled,
+                unavailable,
+                scheduled,
+                unavailable,
+                unknown_time,
+                ready,
+            ]
+        )
+
+        def ydl_factory(options=None):
+            if options is not None and "outtmpl" in options:
+                return self.dependencies.ydl_factory(options)
+            return factory(options)
+
+        downloader = YouTubeDownloader(replace(self.dependencies, ydl_factory=ydl_factory))
+
+        notice = downloader.check_availability(url)
+        result = downloader.download_video(url)
+
+        self.assertIn("Waiting for the scheduled video to start.", notice)
+        self.assertEqual(result.title, "Example video")
+        self.assertEqual(self.sleep.call_args_list, [call(28_800.0), call(15.0)])
+        probe_options = {"ignore_no_formats_error": True}
+        self.assertEqual(
+            factory.call_args_list, [call(None), call(probe_options)] * 3 + [call(None)]
+        )
+
     def test_permanent_download_error_fails_without_sleeping(self):
         error = yt_dlp.utils.DownloadError("Video unavailable")
         self.downloader.get_info = Mock(side_effect=error)
@@ -208,6 +264,19 @@ class YouTubeDownloaderBoundaryTest(DownloadAdapterTestCase, unittest.TestCase):
         self.assertIs(raised.exception.original_error, error)
         self.assertEqual(raised.exception.attempts, 1)
         self.sleep.assert_not_called()
+
+    def test_default_policy_waits_past_former_retry_limits(self):
+        scheduled = yt_dlp.utils.DownloadError("Premieres in 8 hours.")
+        starting_soon = yt_dlp.utils.DownloadError("This live event will begin shortly.")
+        self.downloader.get_info = Mock(
+            side_effect=[scheduled, *([starting_soon] * 10), self.download_info],
+        )
+
+        result = self.downloader.download_video("https://youtu.be/video")
+
+        self.assertEqual(result.title, "Example video")
+        self.sleep.assert_has_calls([call(27_000.0), *([call(15)] * 10)])
+        self.assertEqual(self.sleep.call_count, 11)
 
     def test_retry_attempt_limit_is_enforced(self):
         error = yt_dlp.utils.DownloadError(

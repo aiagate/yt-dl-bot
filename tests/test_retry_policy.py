@@ -34,6 +34,12 @@ class RetryPolicyTest(unittest.TestCase):
             policy.decide(yt_dlp.utils.DownloadError("Premieres in 7 hours.")),
             RetryDecision(RetryStatus.RETRYABLE, 23400),
         )
+        self.assertEqual(
+            policy.decide(
+                yt_dlp.utils.DownloadError("This live event will begin in about 7 hours.")
+            ),
+            RetryDecision(RetryStatus.RETRYABLE, 23400),
+        )
 
     def test_rejects_invalid_retry_limits(self):
         with self.assertRaises(ValueError):

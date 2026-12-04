@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from yt_dl_bot.cogs.maincog import MainCog
 from yt_dl_bot.message_router import MessageAction, MessageRoute, MessageRouter
@@ -102,6 +102,7 @@ class MainCogRoutingTest(unittest.IsolatedAsyncioTestCase):
         bot.command_prefix = "!"
         bot.settings = SimpleNamespace(
             DOWNLOAD_CHANNEL=10,
+            SHORT_LINK_HOSTS=(),
         )
         bot.logger = Mock()
         bot.get_context = AsyncMock()
@@ -145,6 +146,48 @@ class MainCogRoutingTest(unittest.IsolatedAsyncioTestCase):
 
         bot.get_context.assert_not_awaited()
         bot.process_commands.assert_not_awaited()
+
+    async def test_only_configured_short_links_in_download_channel_are_resolved(self):
+        bot = self.make_bot()
+        bot.settings.SHORT_LINK_HOSTS = ("short.example.com",)
+        bot.services = SimpleNamespace(youtube_download=Mock(), twitch_download=Mock())
+        bot.services.twitch_download.check.return_value = "ready"
+        final_url = "https://www.twitch.tv/videos/123"
+        bot.services.twitch_download.download.return_value = SimpleNamespace(
+            title="Video", source_url=final_url
+        )
+        bot.get_context.return_value.reply = AsyncMock()
+        bot.settings.VIDEO_OUTPUT_CHANNEL = 30
+        bot.get_channel.return_value.send = AsyncMock()
+        cog = MainCog(bot)
+
+        with patch("yt_dl_bot.cogs.maincog.resolve_short_link", return_value=final_url) as resolve:
+            for host, channel, is_bot in (
+                ("unlisted.example.com", 10, False),
+                ("short.example.com", 20, False),
+                ("short.example.com", 10, True),
+            ):
+                await cog.on_message(
+                    SimpleNamespace(
+                        author=SimpleNamespace(bot=is_bot),
+                        channel=SimpleNamespace(id=channel),
+                        content=f"https://{host}/a",
+                    )
+                )
+            resolve.assert_not_called()
+
+            message = SimpleNamespace(
+                author=SimpleNamespace(bot=False),
+                channel=SimpleNamespace(id=10),
+                content="https://short.example.com/a",
+            )
+            await cog.on_message(message)
+
+        resolve.assert_called_once_with(message.content, ("short.example.com",))
+        bot.services.twitch_download.check.assert_called_once_with(final_url)
+        bot.services.twitch_download.download.assert_called_once()
+        self.assertEqual(bot.services.twitch_download.download.call_args.args, (final_url,))
+        bot.services.youtube_download.check.assert_not_called()
 
 
 if __name__ == "__main__":
